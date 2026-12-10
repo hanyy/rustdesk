@@ -6,6 +6,9 @@ on:
     branches:
       - auto-privacy-mode
 
+permissions:
+  contents: write
+
 jobs:
   build:
     uses: ./.github/workflows/flutter-build.yml
