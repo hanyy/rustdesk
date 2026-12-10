@@ -1114,6 +1114,8 @@ class FfiModel with ChangeNotifier {
   void cancelPendingRestoreTimer() {
     _pendingRestoreTimer?.cancel();
     _pendingRestoreTimer = null;
+    _autoPrivacyTimer?.cancel();
+    _autoPrivacyTimer = null;
   }
 
   void reconnect(OverlayDialogManager dialogManager, SessionID sessionId,
@@ -1503,7 +1505,50 @@ class FfiModel with ChangeNotifier {
 
     if (!isCache) {
       tryUseAllMyDisplaysForTheRemoteSession(peerId);
+      _scheduleAutoPrivacyMode(peerId);
     }
+  }
+
+  // Auto turn on privacy mode 2 (virtual display) after connecting.
+  // Permissions may arrive after peer info, so wait a bit and retry.
+  Timer? _autoPrivacyTimer;
+  static const _kAutoPrivacyImpl = 'privacy_mode_impl_virtual_display';
+
+  void _scheduleAutoPrivacyMode(String peerId, [int attempt = 0]) {
+    if (!isDesktop || parent.target?.connType != ConnType.defaultConn) return;
+    if (attempt >= 5) return;
+    _autoPrivacyTimer?.cancel();
+    _autoPrivacyTimer = Timer(const Duration(milliseconds: 1500), () {
+      if (!_tryAutoPrivacyMode(peerId)) {
+        _scheduleAutoPrivacyMode(peerId, attempt + 1);
+      }
+    });
+  }
+
+  /// Returns true when done (turned on, already on, or not applicable).
+  bool _tryAutoPrivacyMode(String peerId) {
+    final impls = _pi.platformAdditions[kPlatformAdditionsSupportedPrivacyModeImpl]
+        as List<dynamic>?;
+    final supported = impls != null &&
+        impls.any((e) => e is List && e.isNotEmpty && e[0] == _kAutoPrivacyImpl);
+    if (!_pi.features.privacyMode || !supported) return true;
+    String current = '';
+    try {
+      current = PrivacyModeState.find(peerId).value;
+    } catch (_) {}
+    if (current.isNotEmpty) return true;
+    if (_viewOnly || _permissions['privacy_mode'] == false) return true;
+    if (!_permissions.containsKey('keyboard')) return false; // not ready yet
+    if (!keyboard) return true;
+    // Same rule as the toolbar: virtual display mode needs Display 1
+    // and a single UI session.
+    if (_pi.currentDisplay != 0 ||
+        bind.sessionIsMultiUiSession(sessionId: sessionId)) {
+      return true;
+    }
+    bind.sessionTogglePrivacyMode(
+        sessionId: sessionId, implKey: _kAutoPrivacyImpl, on: true);
+    return true;
   }
 
   checkDesktopKeyboardMode() async {
