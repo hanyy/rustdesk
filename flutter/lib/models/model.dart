@@ -1513,15 +1513,38 @@ class FfiModel with ChangeNotifier {
   // Permissions may arrive after peer info, so wait a bit and retry.
   Timer? _autoPrivacyTimer;
   static const _kAutoPrivacyImpl = 'privacy_mode_impl_virtual_display';
+  // Turning on may fail right after connecting (e.g. the peer is still on the
+  // lock screen / auto login, ChangeDisplaySettingsEx returns -1). Retry.
+  static const _kAutoPrivacyMaxRetries = 4;
+  bool _autoPrivacyPending = false;
+  int _autoPrivacyRetries = 0;
 
-  void _scheduleAutoPrivacyMode(String peerId, [int attempt = 0]) {
+  void _scheduleAutoPrivacyMode(String peerId,
+      [int attempt = 0, int delayMs = 1500]) {
     if (!isDesktop || parent.target?.connType != ConnType.defaultConn) return;
+    if (attempt == 0) _autoPrivacyRetries = 0;
     if (attempt >= 5) return;
     _autoPrivacyTimer?.cancel();
-    _autoPrivacyTimer = Timer(const Duration(milliseconds: 1500), () {
+    _autoPrivacyTimer = Timer(Duration(milliseconds: delayMs), () {
       if (!_tryAutoPrivacyMode(peerId)) {
         _scheduleAutoPrivacyMode(peerId, attempt + 1);
       }
+    });
+  }
+
+  void _onAutoPrivacyResult(String peerId, bool isOn) {
+    if (!_autoPrivacyPending) return;
+    if (isOn || _autoPrivacyRetries >= _kAutoPrivacyMaxRetries) {
+      _autoPrivacyPending = false;
+      return;
+    }
+    _autoPrivacyRetries++;
+    // Hide the failure dialog of this auto attempt, keep the last one visible.
+    parent.target?.dialogManager.dismissAll();
+    _autoPrivacyTimer?.cancel();
+    _autoPrivacyTimer = Timer(Duration(seconds: 3 * _autoPrivacyRetries), () {
+      _autoPrivacyPending = false;
+      _tryAutoPrivacyMode(peerId);
     });
   }
 
@@ -1546,6 +1569,7 @@ class FfiModel with ChangeNotifier {
         bind.sessionIsMultiUiSession(sessionId: sessionId)) {
       return true;
     }
+    _autoPrivacyPending = true;
     bind.sessionTogglePrivacyMode(
         sessionId: sessionId, implKey: _kAutoPrivacyImpl, on: true);
     return true;
@@ -1872,6 +1896,7 @@ class FfiModel with ChangeNotifier {
       } else {
         PrivacyModeState.find(peerId).value = '';
       }
+      _onAutoPrivacyResult(peerId, isOn);
     } catch (e) {
       //
     }
