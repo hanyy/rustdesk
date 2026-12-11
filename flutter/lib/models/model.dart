@@ -1561,7 +1561,8 @@ class FfiModel with ChangeNotifier {
     } catch (_) {}
     if (current.isNotEmpty) return true;
     if (_viewOnly || _permissions['privacy_mode'] == false) return true;
-    if (!_permissions.containsKey('keyboard')) return false; // not ready yet
+    // Windows peers only send the keyboard permission when it is disabled,
+    // so a missing key means allowed.
     if (!keyboard) return true;
     // Same rule as the toolbar: virtual display mode needs Display 1
     // and a single UI session.
