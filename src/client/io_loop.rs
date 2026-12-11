@@ -71,6 +71,9 @@ use std::{
     },
 };
 
+const PRIVACY_RETRY_IMPL: &str = "privacy_mode_impl_virtual_display";
+const PRIVACY_MAX_RETRIES: u32 = 4;
+
 pub struct Remote<T: InvokeUiSession> {
     handler: Session<T>,
     audio_sender: MediaSender,
@@ -104,6 +107,7 @@ pub struct Remote<T: InvokeUiSession> {
     sent_close_reason: bool,
     cursor_dedupe: CursorDedupe,
     trusted_device: crate::trusted_devices::client::Session,
+    privacy_on_retries: u32,
 }
 
 #[derive(Default)]
@@ -158,6 +162,7 @@ impl<T: InvokeUiSession> Remote<T> {
             sent_close_reason: false,
             cursor_dedupe: Default::default(),
             trusted_device: Default::default(),
+            privacy_on_retries: 0,
         }
     }
 
@@ -2758,6 +2763,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 self.update_privacy_mode(impl_key, false);
             }
             back_notification::PrivacyModeState::PrvOnSucceeded => {
+                self.privacy_on_retries = 0;
                 self.handler
                     .msgbox("custom-nocancel", "Privacy mode", "Enter privacy mode", "");
                 self.update_privacy_mode(impl_key, true);
@@ -2768,7 +2774,42 @@ impl<T: InvokeUiSession> Remote<T> {
                 self.update_privacy_mode(impl_key, false);
             }
             back_notification::PrivacyModeState::PrvOnFailedPlugin
+            | back_notification::PrivacyModeState::PrvOnFailed
+                if impl_key == PRIVACY_RETRY_IMPL
+                    && self.privacy_on_retries < PRIVACY_MAX_RETRIES =>
+            {
+                // The virtual display may not be ready right after it is plugged in,
+                // ChangeDisplaySettingsEx then fails with -1. Retry silently.
+                self.privacy_on_retries += 1;
+                let delay = Duration::from_secs(3 * self.privacy_on_retries as u64);
+                log::info!(
+                    "Privacy mode on failed ({}), retry {}/{} in {:?}",
+                    details,
+                    self.privacy_on_retries,
+                    PRIVACY_MAX_RETRIES,
+                    delay
+                );
+                self.update_privacy_mode(impl_key.clone(), false);
+                let sender = self.sender.clone();
+                tokio::spawn(async move {
+                    tokio::select! {
+                        _ = tokio::time::sleep(delay) => {}
+                        _ = sender.closed() => return,
+                    }
+                    let mut misc = Misc::new();
+                    misc.set_toggle_privacy_mode(TogglePrivacyMode {
+                        impl_key,
+                        on: true,
+                        ..Default::default()
+                    });
+                    let mut msg_out = Message::new();
+                    msg_out.set_misc(misc);
+                    sender.send(Data::Message(msg_out)).ok();
+                });
+            }
+            back_notification::PrivacyModeState::PrvOnFailedPlugin
             | back_notification::PrivacyModeState::PrvOnFailed => {
+                self.privacy_on_retries = 0;
                 self.handler.msgbox(
                     "custom-error",
                     "Privacy mode",
